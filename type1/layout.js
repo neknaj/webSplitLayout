@@ -1,80 +1,80 @@
 // https://github.com/neknaj/webSplitLayout
 
-function setResizer (container,node,callback=()=>{}) {
-    const normalizeProp = (arr)=>{
-        const adj = 100/arr.reduce((s,x)=>{return s+x});
-        return arr.map((x)=>{return x*adj})
-    }
-    const p = container.dataset.proportion.split(":").map((x)=>{return Number(x);});
-    node[1] = normalizeProp(p);
-    for (const i in node[1]) {
-        container.querySelectorAll(":scope > .resizer_content")[i].style.flexBasis = `${(node[1][i])}%`;
-    }
-    container.dataset.proportion = node[1].join(":");
-    const type = container.dataset.type=="v";
-    Array.from(container.querySelectorAll(":scope > .resizer_splitter")).map((splitter,i)=>{
-        splitter.addEventListener("pointerdown",(e)=>{
-            const rect = container.getBoundingClientRect();
-            const rects = type?rect.height:rect.width;
-            const rectx = type?rect.y:rect.x;
-            const resizer = container.querySelector(":scope > .resizer_splitter").getBoundingClientRect();
-            const resizerW = type?resizer.height:resizer.width;
-            const resize1 = (e)=>{
-                const percent = container.dataset.proportion.split(":").map((x)=>{return Number(x);});
-                const ex = type?e.y:e.x;
-                const width = rects - resizerW*(percent.length-1);
-                const barprop = Math.min(Math.max((ex-rectx)/rects,0.0001),0.9999);
-                const left = percent.slice(0,i+1);
-                const right = percent.slice(i+1);
-                const leftadj = left.reduce((s,x)=>{return s+x},0)==0?1:1/left.reduce((s,x)=>{return s+x},0);
-                const rightadj = right.reduce((s,x)=>{return s+x},0)==0?1:1/right.reduce((s,x)=>{return s+x},0);
-                const newpercent = normalizeProp(left.map((x)=>{return x*barprop*leftadj*100}).concat(right.map((x)=>{return x*(1-barprop)*rightadj*100})).map((x)=>{return x<0.01?1:x;}));
-                node[1] = newpercent;
-                container.dataset.proportion = newpercent.join(":");
-                for (const i in newpercent) {
-                    container.querySelectorAll(":scope > .resizer_content")[i].style.flexBasis = `${(newpercent[i])}%`;
+function setResizer(container, node, callback=()=>{}) {
+    const panes = Array.from(container.querySelectorAll(":scope > .resizer_content"));
+    const vertical = container.dataset.type === "v";
+    const axis = vertical ? "clientY" : "clientX";
+    const size = vertical ? "height" : "width";
+    const sum = values => values.reduce((total, value) => total + value, 0);
+    const apply = proportions => {
+        node[1] = proportions;
+        container.dataset.proportion = proportions.join(":");
+        panes.forEach((pane, i) => pane.style.flexBasis = `${proportions[i]}%`);
+    };
+    const weights = container.dataset.proportion.split(":").map(Number);
+    const total = sum(weights);
+    apply(weights.map(weight => weight * 100 / total));
+
+    let activePointer = null;
+    container.querySelectorAll(":scope > .resizer_splitter").forEach((splitter, i) => {
+        splitter.addEventListener("pointerdown", down => {
+            if (activePointer !== null || down.button !== 0) return;
+            const available = sum(panes.map(pane => pane.getBoundingClientRect()[size]));
+            if (available <= 0) return;
+            const initial = node[1].slice();
+            const minimum = Math.min(100 / available, ...initial);
+            const move = event => {
+                if (event.pointerId !== activePointer) return;
+                const delta = (event[axis] - down[axis]) * 100 / available;
+                const next = initial.slice();
+                const growing = delta > 0 ? i : i + 1;
+                const shrinking = delta > 0 ? i + 1 : i;
+                const distance = Math.abs(delta);
+                const local = Math.min(distance, initial[shrinking] - minimum);
+                next[shrinking] -= local;
+                next[growing] += local;
+
+                // Once the adjacent pane reaches its minimum, share the
+                // remaining movement across the panes on the shrinking side.
+                if (distance > local) {
+                    const start = delta > 0 ? i + 2 : 0;
+                    const end = delta > 0 ? next.length : i;
+                    const room = sum(next.slice(start, end).map(value => value - minimum));
+                    if (room > 0) {
+                        const extra = Math.min(distance - local, room);
+                        for (let j = start; j < end; j++) {
+                            next[j] -= (next[j] - minimum) * extra / room;
+                        }
+                        next[growing] += extra;
+                    }
                 }
+                apply(next);
                 callback();
                 container.dispatchEvent(new CustomEvent("resize"));
-            }
-            const resize2 = (e)=>{
-                const percent = container.dataset.proportion.split(":").map((x)=>{return Number(x);});
-                const ex = type?e.y:e.x;
-                const width = rects - resizerW*(percent.length-1);
-                const left = percent.slice(0,i+1-1);
-                const right = percent.slice(i+1+1);
-                const min = left.reduce((s,x)=>{return s+x},0)*rects/100+resizerW*i;
-                const max = rects - (right.reduce((s,x)=>{return s+x},0)*rects/100+resizerW*(percent.length-i-2));
-                const newx = Math.min(Math.max(ex-rectx,min),max);
-                if (max-newx<1|newx-min<1) {
-                    resize1(e);callback();return;
-                }
-                const newpercent = normalizeProp([].concat(left,[(newx-min)*100/width],[(max-newx)*100/width],right));
-                node[1] = newpercent;
-                container.dataset.proportion = newpercent.join(":");
-                for (const i in newpercent) {
-                    container.querySelectorAll(":scope > .resizer_content")[i].style.flexBasis = `${(newpercent[i])}%`;
-                }
-                callback();
-                container.dispatchEvent(new CustomEvent("resize"));
-            }
-            document.addEventListener("pointermove",resize2,false);
-            document.addEventListener("pointerup",()=>{
-                document.removeEventListener("pointermove",resize2,false);
+            };
+            const finish = event => {
+                if (event.pointerId !== activePointer) return;
+                activePointer = null;
+                splitter.removeEventListener("pointermove", move);
+                for (const name of endEvents) splitter.removeEventListener(name, finish);
                 container.dispatchEvent(new CustomEvent("resizeend"));
-            },false);
-            e.target.setPointerCapture(e.pointerId);
+            };
+            const endEvents = ["pointerup", "pointercancel", "lostpointercapture"];
+            splitter.setPointerCapture(down.pointerId);
+            activePointer = down.pointerId;
+            splitter.addEventListener("pointermove", move);
+            for (const name of endEvents) splitter.addEventListener(name, finish);
+            container.dispatchEvent(new CustomEvent("resizestart"));
         });
-    })
-    container.dispatchEvent(new CustomEvent("resizestart"));
+    });
     return container;
 }
 
 function layoutroot(layoutroot) {
-    layoutroot.className = "layout_root";
+    layoutroot.classList.add("layout_root");
 }
 function initlayout(elm,layout,contents) {
-    elm.className = "layout_root";
+    elm.classList.add("layout_root");
     elm.replaceChildren(makeLayoutDOM(layout,"splitlayout",contents));
     elm.dispatchEvent(new CustomEvent("doneinitlayout"));
 }
@@ -88,7 +88,6 @@ function makeLayoutDOM(node,pid,contents) {
             children.push(elm("div",{class:"resizer_content"},[contentarea(node[2][i][1],node[2][i],contents)]));
         }
         else {
-            console.log("")
             node[2][i] = ["c","empty"]
             children.push(elm("div",{class:"resizer_content"},[contentarea(node[2][i][1],node[2][i],contents)]));
         }
